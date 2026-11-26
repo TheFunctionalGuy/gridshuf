@@ -18,7 +18,10 @@ impl Layout {
 
     /// Layout with a fixed number of columns.
     pub fn with_cols(n: usize, cols: usize) -> Self {
-        Layout { rows: n.div_ceil(cols), cols }
+        Layout {
+            rows: n.div_ceil(cols),
+            cols,
+        }
     }
 
     /// The best grid for `n` cards.

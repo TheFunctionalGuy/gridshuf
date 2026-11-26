@@ -53,7 +53,9 @@ fn main() -> io::Result<()> {
     let seed = cli.seed.unwrap_or_else(rand::random);
     let plan = Plan::new(cards, layout, seed);
     let style = Style {
-        color: !cli.no_color && std::env::var_os("NO_COLOR").is_none() && io::stdout().is_terminal(),
+        color: !cli.no_color
+            && std::env::var_os("NO_COLOR").is_none()
+            && io::stdout().is_terminal(),
     };
 
     if cli.step {
@@ -125,21 +127,85 @@ fn step_through(plan: &Plan, style: Style) -> io::Result<()> {
             style.dim(&next),
         )?;
         write!(out, "{}", render::at_step(plan, step, style))?;
-        write!(out, "\n{} ", style.dim("[Enter] next  [b] back  [q] quit"))?;
+        write!(
+            out,
+            "\n{} ",
+            style.dim("[Enter/Space/→] next  [Backspace/b/←] back  [q/Esc] quit")
+        )?;
         out.flush()?;
 
-        input.clear();
-        if stdin.lock().read_line(&mut input)? == 0 {
-            writeln!(out)?;
-            return Ok(()); // EOF
-        }
-        match input.trim() {
-            "q" | "Q" => return Ok(()),
-            "b" | "B" => step = step.saturating_sub(1),
-            _ => step += 1,
+        match read_action(&stdin, &mut input)? {
+            Action::Next => step += 1,
+            Action::Back => step = step.saturating_sub(1),
+            Action::Quit => {
+                writeln!(out)?;
+                return Ok(());
+            }
         }
     }
 
-    writeln!(out, "\nAll {} cards picked up. The pile is shuffled.", plan.cards)?;
+    writeln!(
+        out,
+        "\nAll {} cards picked up. The pile is shuffled.",
+        plan.cards
+    )?;
     Ok(())
+}
+
+enum Action {
+    Next,
+    Back,
+    Quit,
+}
+
+/// Waits for the next step command. On a terminal this reacts to single key
+/// presses; with piped input it reads one command per line instead.
+fn read_action(stdin: &io::Stdin, input: &mut String) -> io::Result<Action> {
+    if stdin.is_terminal() {
+        return read_key();
+    }
+    input.clear();
+    if stdin.lock().read_line(input)? == 0 {
+        return Ok(Action::Quit); // EOF
+    }
+    Ok(match input.trim() {
+        "q" | "Q" => Action::Quit,
+        "b" | "B" => Action::Back,
+        _ => Action::Next,
+    })
+}
+
+fn read_key() -> io::Result<Action> {
+    use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use crossterm::terminal;
+
+    /// Restores the terminal even if reading fails.
+    struct RawMode;
+    impl Drop for RawMode {
+        fn drop(&mut self) {
+            let _ = terminal::disable_raw_mode();
+        }
+    }
+
+    terminal::enable_raw_mode()?;
+    let _raw = RawMode;
+    loop {
+        let Event::Key(key) = event::read()? else {
+            continue;
+        };
+        if key.kind != KeyEventKind::Press {
+            continue;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            // Raw mode swallows Ctrl-C / Ctrl-D, so handle them here.
+            KeyCode::Char('c' | 'd') if ctrl => return Ok(Action::Quit),
+            KeyCode::Char('q' | 'Q') | KeyCode::Esc => return Ok(Action::Quit),
+            KeyCode::Char('b' | 'B') | KeyCode::Left | KeyCode::Backspace => {
+                return Ok(Action::Back);
+            }
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right => return Ok(Action::Next),
+            _ => {} // ignore anything else instead of advancing by accident
+        }
+    }
 }

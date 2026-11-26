@@ -12,7 +12,11 @@ pub struct Style {
 
 impl Style {
     fn wrap(&self, code: &str, s: &str) -> String {
-        if self.color { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() }
+        if self.color {
+            format!("\x1b[{code}m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
     }
     pub fn bold(&self, s: &str) -> String {
         self.wrap("1", s)
@@ -113,8 +117,17 @@ pub fn sequence(plan: &Plan) -> String {
     let per_line = 8;
     let mut out = String::new();
     for (step, &cell) in plan.pickup.iter().enumerate() {
-        let _ = write!(out, "{:>digits$}. {:<name_w$}", step + 1, plan.cell_name(cell));
-        out.push_str(if (step + 1) % per_line == 0 || step + 1 == plan.cards { "\n" } else { "   " });
+        let _ = write!(
+            out,
+            "{:>digits$}. {:<name_w$}",
+            step + 1,
+            plan.cell_name(cell)
+        );
+        out.push_str(if (step + 1) % per_line == 0 || step + 1 == plan.cards {
+            "\n"
+        } else {
+            "   "
+        });
     }
     out
 }

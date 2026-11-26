@@ -26,7 +26,13 @@ impl Plan {
         for (step, &cell) in pickup.iter().enumerate() {
             step_of[cell] = step;
         }
-        Plan { cards, layout, seed, pickup, step_of }
+        Plan {
+            cards,
+            layout,
+            seed,
+            pickup,
+            step_of,
+        }
     }
 
     /// Human-readable cell name, e.g. `C4`: row letter, column number.
