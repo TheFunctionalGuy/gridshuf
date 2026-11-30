@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use crate::piles::{PilePlan, pile_name};
 use crate::shuffle::{Plan, row_label};
 
 /// ANSI styling, disabled when stdout is not a terminal or NO_COLOR is set.
@@ -129,5 +130,102 @@ pub fn sequence(plan: &Plan) -> String {
             "   "
         });
     }
+    out
+}
+
+/// Every pass of a pile shuffle: the pile for each card, in groups of four,
+/// followed by how many cards each pile should end up with.
+pub fn pile_overview(pp: &PilePlan, style: Style) -> String {
+    let digits = pp.cards.to_string().len();
+    let per_line = 16;
+    let mut out = String::new();
+    for (pass, deal) in pp.deals.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "{}",
+            style.bold(&format!("Pass {}/{}", pass + 1, pp.passes()))
+        );
+        for (line, chunk) in deal.chunks(per_line).enumerate() {
+            let _ = write!(
+                out,
+                "  {}",
+                style.dim(&format!("{:>digits$}", line * per_line + 1))
+            );
+            for group in chunk.chunks(4) {
+                out.push_str("  ");
+                let names: Vec<String> = group.iter().map(|&p| pile_name(p).to_string()).collect();
+                out.push_str(&names.join(" "));
+            }
+            out.push('\n');
+        }
+        let _ = writeln!(
+            out,
+            "  {}\n",
+            style.dim(&format!(
+                "check: {}",
+                counts_text(&pp.counts(pass, pp.cards))
+            ))
+        );
+    }
+    out
+}
+
+/// `A 13 · B 13 · C 12`
+pub fn counts_text(counts: &[usize]) -> String {
+    counts
+        .iter()
+        .enumerate()
+        .map(|(p, n)| format!("{} {n}", pile_name(p)))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Where each pile lies on the table.
+pub fn pile_layout(pp: &PilePlan) -> String {
+    pile_grid(pp, 3, |p| format!(" {} ", pile_name(p)))
+}
+
+/// The piles on the table with how many cards each one holds after `dealt`
+/// cards of `pass`; the pile the next card goes onto is highlighted.
+pub fn pile_table(pp: &PilePlan, pass: usize, dealt: usize, style: Style) -> String {
+    let counts = pp.counts(pass, dealt);
+    let current = pp.deals[pass].get(dealt).copied();
+    let digits = pp.cards.to_string().len();
+    pile_grid(pp, digits + 4, |p| {
+        let text = format!("{} {:>digits$}", pile_name(p), counts[p]);
+        if Some(p) == current {
+            style.highlight(&format!("[{text}]"))
+        } else {
+            style.dim(&format!(" {text} "))
+        }
+    })
+}
+
+/// The piles as a box table; `cell` must return `inner` visible characters.
+fn pile_grid(pp: &PilePlan, inner: usize, cell: impl Fn(usize) -> String) -> String {
+    let (rows, cols) = (pp.layout.rows, pp.layout.cols);
+    let rule = |l: &str, m: &str, r: &str| {
+        let seg = "─".repeat(inner);
+        format!("  {l}{}{r}\n", vec![seg; cols].join(m))
+    };
+
+    let mut out = rule("┌", "┬", "┐");
+    for r in 0..rows {
+        out.push_str("  │");
+        for c in 0..cols {
+            let p = r * cols + c;
+            out.push_str(&if p < pp.piles {
+                cell(p)
+            } else {
+                " ".repeat(inner)
+            });
+            out.push('│');
+        }
+        out.push('\n');
+        if r + 1 < rows {
+            out.push_str(&rule("├", "┼", "┤"));
+        }
+    }
+    out.push_str(&rule("└", "┴", "┘"));
     out
 }
