@@ -2,15 +2,18 @@ mod layout;
 mod piles;
 mod render;
 mod shuffle;
+mod step;
 
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 
-use clap::Parser;
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
 
 use layout::Layout;
 use piles::PilePlan;
 use render::Style;
 use shuffle::Plan;
+use step::Walk;
 
 /// Shuffle a deck by dealing it into a grid and picking it up in random order.
 ///
@@ -27,6 +30,17 @@ struct Cli {
     /// Walk through the pickup one card at a time
     #[arg(short, long)]
     step: bool,
+
+    /// Like --step, but advance on a timer. Picks a delay that suits the grid
+    /// unless you give one in seconds. Starts paused, Space starts it.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        num_args = 0..=1,
+        require_equals = true, // or `--autostep 52` would take the cards
+        value_parser = step::parse_delay,
+    )]
+    autostep: Option<Option<f64>>,
 
     /// Also print the pickup order as a list of cells (A1, C4, ...)
     #[arg(short, long)]
@@ -60,6 +74,10 @@ struct Cli {
 
 fn main() -> io::Result<()> {
     let cli = Cli::parse();
+    if cli.autostep.is_some() && !io::stdin().is_terminal() {
+        let msg = "--autostep needs a terminal, or there would be no keys to pause it";
+        Cli::command().error(ErrorKind::Io, msg).exit();
+    }
     let cards = cli.cards as usize;
     let layout = match cli.cols {
         Some(c) => Layout::with_cols(cards, (c as usize).min(cards)),
@@ -79,15 +97,21 @@ fn main() -> io::Result<()> {
         if let Some(cols) = cli.cols {
             pp = pp.with_cols(cols as usize);
         }
-        return if cli.step {
-            step_through_piles(&pp, max, style)
+        let autostep = cli
+            .autostep
+            .map(|d| d.unwrap_or_else(|| step::pile_delay(pp.layout)));
+        return if cli.step || autostep.is_some() {
+            step_through_piles(&pp, max, autostep, style)
         } else {
             print(&pile_text(&pp, max, style))
         };
     }
 
-    if cli.step {
-        step_through(&plan, style)
+    let autostep = cli
+        .autostep
+        .map(|d| d.unwrap_or_else(|| step::grid_delay(plan.layout)));
+    if cli.step || autostep.is_some() {
+        step_through(&plan, autostep, style)
     } else {
         match io::stdout().write_all(plan_text(&plan, style, cli.list).as_bytes()) {
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()), // e.g. `| head`
@@ -127,57 +151,33 @@ fn plan_text(plan: &Plan, style: Style, list: bool) -> String {
     out
 }
 
-fn step_through(plan: &Plan, style: Style) -> io::Result<()> {
-    let stdin = io::stdin();
-    let mut out = io::stdout();
-    let mut input = String::new();
-    let mut step = 0;
-
-    while step < plan.cards {
-        if style.color {
-            write!(out, "\x1b[2J\x1b[H")?; // clear screen
-        } else {
-            writeln!(out)?;
-        }
+fn step_through(plan: &Plan, autostep: Option<f64>, style: Style) -> io::Result<()> {
+    let frame = |step: usize| {
         let cell = plan.pickup[step];
         let next = plan
             .pickup
             .get(step + 1)
             .map(|&c| format!("   then {}", plan.cell_name(c)))
             .unwrap_or_default();
-        writeln!(out, "{}", header(plan, style))?;
-        writeln!(
-            out,
-            "Step {}/{}: pick up {}{}\n",
+        format!(
+            "{}\nStep {}/{}: pick up {}{}\n\n{}",
+            header(plan, style),
             step + 1,
             plan.cards,
             style.highlight(&format!(" {} ", plan.cell_name(cell))),
             style.dim(&next),
-        )?;
-        write!(out, "{}", render::at_step(plan, step, style))?;
-        write!(
-            out,
-            "\n{} ",
-            style.dim("[Enter/Space/→] next  [Backspace/b/←] back  [q/Esc] quit")
-        )?;
-        out.flush()?;
-
-        match read_action(&stdin, &mut input)? {
-            Action::Next => step += 1,
-            Action::Back => step = step.saturating_sub(1),
-            Action::Quit => {
-                writeln!(out)?;
-                return Ok(());
-            }
-        }
+            render::at_step(plan, step, style),
+        )
+    };
+    Walk {
+        steps: plan.cards,
+        frame,
+        holds: |_| false,
+        done: format!("All {} cards picked up. The pile is shuffled.", plan.cards),
+        autostep,
+        style,
     }
-
-    writeln!(
-        out,
-        "\nAll {} cards picked up. The pile is shuffled.",
-        plan.cards
-    )?;
-    Ok(())
+    .run()
 }
 
 /// Writes to stdout, ignoring a closed pipe (e.g. `| head`).
@@ -237,128 +237,53 @@ fn pile_text(pp: &PilePlan, max: usize, style: Style) -> String {
     )
 }
 
-fn step_through_piles(pp: &PilePlan, max: usize, style: Style) -> io::Result<()> {
-    let stdin = io::stdin();
-    let mut out = io::stdout();
-    let mut input = String::new();
+fn step_through_piles(
+    pp: &PilePlan,
+    max: usize,
+    autostep: Option<f64>,
+    style: Style,
+) -> io::Result<()> {
     // Each pass has one step per card plus one for stacking the piles.
     let per_pass = pp.cards + 1;
-    let total = pp.passes() * per_pass;
-    let mut step = 0;
-
-    while step < total {
+    let frame = |step: usize| {
         let (pass, dealt) = (step / per_pass, step % per_pass);
-        if style.color {
-            write!(out, "\x1b[2J\x1b[H")?; // clear screen
-        } else {
-            writeln!(out)?;
-        }
-        writeln!(out, "{}", pile_header(pp, max, style))?;
         let progress = format!("Pass {}/{}", pass + 1, pp.passes());
-        if let Some(&pile) = pp.deals[pass].get(dealt) {
+        let todo = if let Some(&pile) = pp.deals[pass].get(dealt) {
             let next = match pp.deals[pass].get(dealt + 1) {
                 Some(&p) => format!("   then {}", piles::pile_name(p)),
                 None => "   then stack the piles".to_string(),
             };
-            writeln!(
-                out,
-                "{progress} · card {}/{}: deal onto {}{}\n",
+            format!(
+                "{progress} · card {}/{}: deal onto {}{}",
                 dealt + 1,
                 pp.cards,
                 style.highlight(&format!(" {} ", piles::pile_name(pile))),
                 style.dim(&next),
-            )?;
+            )
         } else {
-            writeln!(
-                out,
-                "{progress} done: stack the piles {}\n{}\n",
+            format!(
+                "{progress} done: stack the piles {}\n{}",
                 style.highlight(&format!(" {} ", stacking(pp))),
                 style.dim(&format!(
                     "check: {}",
                     render::counts_text(&pp.counts(pass, pp.cards))
                 )),
-            )?;
-        }
-        write!(out, "{}", render::pile_table(pp, pass, dealt, style))?;
-        write!(
-            out,
-            "\n{} ",
-            style.dim("[Enter/Space/→] next  [Backspace/b/←] back  [q/Esc] quit")
-        )?;
-        out.flush()?;
-
-        match read_action(&stdin, &mut input)? {
-            Action::Next => step += 1,
-            Action::Back => step = step.saturating_sub(1),
-            Action::Quit => {
-                writeln!(out)?;
-                return Ok(());
-            }
-        }
-    }
-
-    writeln!(
-        out,
-        "\nAll {} passes done. The deck is shuffled.",
-        pp.passes()
-    )?;
-    Ok(())
-}
-
-enum Action {
-    Next,
-    Back,
-    Quit,
-}
-
-/// Waits for the next step command. On a terminal this reacts to single key
-/// presses; with piped input it reads one command per line instead.
-fn read_action(stdin: &io::Stdin, input: &mut String) -> io::Result<Action> {
-    if stdin.is_terminal() {
-        return read_key();
-    }
-    input.clear();
-    if stdin.lock().read_line(input)? == 0 {
-        return Ok(Action::Quit); // EOF
-    }
-    Ok(match input.trim() {
-        "q" | "Q" => Action::Quit,
-        "b" | "B" => Action::Back,
-        _ => Action::Next,
-    })
-}
-
-fn read_key() -> io::Result<Action> {
-    use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-    use crossterm::terminal;
-
-    /// Restores the terminal even if reading fails.
-    struct RawMode;
-    impl Drop for RawMode {
-        fn drop(&mut self) {
-            let _ = terminal::disable_raw_mode();
-        }
-    }
-
-    terminal::enable_raw_mode()?;
-    let _raw = RawMode;
-    loop {
-        let Event::Key(key) = event::read()? else {
-            continue;
+            )
         };
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
-            // Raw mode swallows Ctrl-C / Ctrl-D, so handle them here.
-            KeyCode::Char('c' | 'd') if ctrl => return Ok(Action::Quit),
-            KeyCode::Char('q' | 'Q') | KeyCode::Esc => return Ok(Action::Quit),
-            KeyCode::Char('b' | 'B') | KeyCode::Left | KeyCode::Backspace => {
-                return Ok(Action::Back);
-            }
-            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right => return Ok(Action::Next),
-            _ => {} // ignore anything else instead of advancing by accident
-        }
+        format!(
+            "{}\n{todo}\n\n{}",
+            pile_header(pp, max, style),
+            render::pile_table(pp, pass, dealt, style),
+        )
+    };
+    Walk {
+        steps: pp.passes() * per_pass,
+        frame,
+        // Stacking takes as long as it takes.
+        holds: |step| step % per_pass == pp.cards,
+        done: format!("All {} passes done. The deck is shuffled.", pp.passes()),
+        autostep,
+        style,
     }
+    .run()
 }

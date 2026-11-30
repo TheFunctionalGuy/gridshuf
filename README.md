@@ -33,6 +33,7 @@ C │  1 │  7 │    │    │
 | Option | Description |
 |---|---|
 | `-s`, `--step` | Walk through the pickup one card at a time |
+| `--autostep[=SECONDS]` | Like `--step`, but advance on a timer (see below) |
 | `-l`, `--list` | Also print the pickup order as a list of cells |
 | `-c`, `--cols <N>` | Force the number of columns (with `--piles`: of the grid of piles) |
 | `-p`, `--piles <N>` | Use at most N piles instead of one spot per card (see below) |
@@ -40,6 +41,24 @@ C │  1 │  7 │    │    │
 | `--no-color` | Disable colors (`NO_COLOR` is respected too) |
 
 In step mode, use `Enter`/`Space`/`→` for the next card, `Backspace`/`b`/`←` to go back and `q`/`Esc` to quit.
+
+## Hands free: autostep
+
+`--autostep` walks through the steps on a timer, so you don't have to press a
+key for every card. The delay depends on the size of the grid; set your own
+with e.g. `--autostep=1.5` (the `=` is required).
+
+| Key | Action |
+|---|---|
+| `Space` | Start / pause |
+| `↑` / `↓` | Faster / slower |
+| `Enter` / `→` | Next card right away |
+| `Backspace` / `b` / `←` | Go back and pause |
+| `q` / `Esc` | Quit |
+
+It starts paused. With `--piles` it also stops (and rings the bell) whenever the
+piles need stacking; `Space` continues to the next pass, which starts paused
+again. The speed you ended up with is printed at the end.
 
 ## Less table space: piles
 
